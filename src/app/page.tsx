@@ -11,10 +11,37 @@ import AnimeShowcase from '@/components/AnimeShowcase'
 import HeroSection from '@/components/HeroSection'
 import FriendsSection from '@/components/FriendsSection'
 import BlogPostsSection from '@/components/BlogPostsSection'
+import avatar from '@/assets/avatar.jpg'
+import type { Person, WithContext } from 'schema-dts'
+
+const personJsonLd: WithContext<Person> = {
+  '@context': 'https://schema.org',
+  '@type': 'Person',
+  name: 'Will',
+  honorificPrefix: 'Mr.',
+  gender: 'https://schema.org/Male',
+  url: 'https://mrwillcom.com/',
+  description: 'Full-stack developer, design engineer and photographer.',
+  image: new URL(avatar.src, 'https://mrwillcom.com/').href,
+  sameAs: [
+    'https://github.com/MrWillCom',
+    'https://gts.mrwillcom.com/@mrwillcom',
+    'https://x.com/MrWillCom',
+    'https://www.threads.com/@mr_will_com',
+    'https://www.instagram.com/mr_will_com/',
+    'https://unsplash.com/@mrwillcom',
+  ],
+}
 
 export default async function Home() {
   return (
     <>
+      <script
+        type="application/ld+json"
+        dangerouslySetInnerHTML={{
+          __html: JSON.stringify(personJsonLd).replace(/</g, '\\u003c'),
+        }}
+      />
       <main className={styles.main}>
         <HeroSection />
         <SocialMediaSection />

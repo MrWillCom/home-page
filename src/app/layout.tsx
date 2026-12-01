@@ -30,6 +30,9 @@ export default function RootLayout({
 }>) {
   return (
     <html lang="en" suppressHydrationWarning>
+      <head>
+        <link rel="me" href="https://portfolios.here/mr-will" />
+      </head>
       <body className={geistMono.variable}>
         <OpenPanelComponent
           clientId={process.env.OPENPANEL_CLIENT_ID!}
