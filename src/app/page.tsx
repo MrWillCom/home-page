@@ -60,6 +60,10 @@ export default async function Home() {
             <a href="https://sunrise-sunset.org/api">Sunrise-Sunset (sunrise-sunset.org/api)</a> is
             used for sunrise and sunset data.
           </p>
+          <p className={styles.attribution}>
+            <a href="https://cy4n.dev/post/make-a-snowfall-with-webgpu">用 WebGPU 来造一场雪</a>{' '}
+            inspired the snowfall.
+          </p>
           <p className={styles.copyright}>© 2021–{new Date().getFullYear()} Mr. Will (MrWillCom)</p>
         </footer>
       </main>
