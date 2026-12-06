@@ -337,9 +337,8 @@ fn groundVertex(@builtin(vertex_index) vertexIndex : u32) -> GroundVertexOutput 
   var out : GroundVertexOutput;
   out.position = vec4f(x / groundUniforms.size.x * 2.0 - 1.0, 1.0 - y / groundUniforms.size.y * 2.0, 0.0, 1.0);
   out.facing = inverseSqrt(slope * slope + 1.0);
-  // The top of the bank is loose snow. The rest is packed.
-  out.packedY = groundUniforms.size.y - height * 0.78;
   out.topY = groundUniforms.size.y - height;
+  out.packedY = out.topY + min(14.0 * groundUniforms.pxPerCss, height);
   return out;
 }
 
@@ -354,5 +353,12 @@ fn groundFragment(in : GroundVertexOutput) -> @location(0) vec4f {
     let density = 1.0 - above / crust;
     if (flakeHash(floor(in.position.xy)) > density) { discard; }
   }
-  return vec4f(rgb, 1.0);
+  let fromCrest = in.position.y - in.topY;
+  let crestLit = fromCrest < 6.0 * groundUniforms.pxPerCss;
+  let glint = flakeHash(floor(in.position.xy) + vec2f(19.4, 73.1)) > 0.990;
+  if (glint) {
+    return vec4f(groundUniforms.color * (0.94 + 0.06 * in.facing), 1.0);
+  }
+  let shade = select(0.94, 1.0, crestLit);
+  return vec4f(rgb * shade, 1.0);
 }
