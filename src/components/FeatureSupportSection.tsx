@@ -33,34 +33,12 @@ export default function FeatureSupportSection() {
           }
         />
         <Row
-          status={<CSSSupports condition="width: calc(sibling-index() * 1px)" />}
+          status={<CSSSupports condition="interpolate-size: allow-keywords" />}
           feature={
             <>
-              CSS: <code>sibling-index()</code>
+              CSS: <code>interpolate-size</code>
             </>
           }
-        />
-        <Row
-          status={<CSSSupports condition="animation-timeline: view()" />}
-          feature={
-            <>
-              CSS: <code>animation-timeline: view()</code>
-            </>
-          }
-        />
-        <Row
-          status={
-            <CSSSupports condition="mask-image: linear-gradient(to bottom, black 0%, transparent 100%)" />
-          }
-          feature={
-            <>
-              CSS: <code>mask-image</code>
-            </>
-          }
-        />
-        <Row
-          status={<CSSSupports condition="font-variation-settings: normal" />}
-          feature="Variable fonts"
         />
       </dl>
     </section>
