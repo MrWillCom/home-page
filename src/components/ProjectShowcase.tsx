@@ -7,6 +7,7 @@ import hexoThemeCupertinoImage from '@/assets/hexo-theme-cupertino.webp'
 import linkdingXImage from '@/assets/linkdingX.webp'
 import quote0Image from '@/assets/quote0.webp'
 import nextMastodonGalleryImage from '@/assets/next-mastodon-gallery.png'
+import chimelingImage from '@/assets/chimeling.webp'
 
 function ProjectCard({
   title,
@@ -118,6 +119,31 @@ export default async function ProjectShowcase() {
       <VisuallyHidden>
         <h2>Projects</h2>
       </VisuallyHidden>
+      <ProjectCard
+        title="Chimeling"
+        description="Live presence for your website, handled end to end."
+        techs={['redis', 'nextdotjs', 'prisma', 'sass']}
+        stats={[
+          {
+            key: 'Age',
+            value: formatDistanceToNow(new Date('2026-06-27T11:36:48+08:00')),
+          },
+        ]}
+        links={[
+          <a href="https://chimeling.app/" target="_blank">
+            Website
+          </a>,
+        ]}
+        image={
+          <Image
+            src={chimelingImage}
+            alt="Screenshot of the hero of chimeling.app"
+            width={1152}
+            height={648}
+            placeholder="blur"
+          />
+        }
+      />
       <ProjectCard
         title="Hexo Theme Cupertino"
         description="A modern and elegant theme for Hexo blogs, which is beautifully designed and has gorgeous details."

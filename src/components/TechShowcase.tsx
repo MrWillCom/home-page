@@ -9,6 +9,7 @@ import { AnimatePresence, motion } from 'motion/react'
 const techs = [
   'clerk',
   'cloudflare',
+  'cursor',
   'codemirror',
   'css',
   'docker',
@@ -56,6 +57,8 @@ const techs = [
   'zedindustries',
   'zod',
   'zsh',
+  'turborepo',
+  'redis',
 ]
 
 const SHOWN_COUNT = 12
