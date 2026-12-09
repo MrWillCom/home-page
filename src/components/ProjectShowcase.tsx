@@ -8,6 +8,7 @@ import linkdingXImage from '@/assets/linkdingX.webp'
 import quote0Image from '@/assets/quote0.webp'
 import nextMastodonGalleryImage from '@/assets/next-mastodon-gallery.png'
 import chimelingImage from '@/assets/chimeling.webp'
+import shrugImage from '@/assets/shrug.svg'
 
 function ProjectCard({
   title,
@@ -187,6 +188,36 @@ export default async function ProjectShowcase() {
             placeholder="blur"
           />
         }
+      />
+      <ProjectCard
+        title="Shrug"
+        description="Binary classifier for reply-decision modeling in conversation contexts."
+        techs={['python', 'pytorch', 'huggingface']}
+        stats={[
+          {
+            key: 'Stars',
+            value: await fetchGitHubStars('MrWillCom/Shrug'),
+          },
+          {
+            key: 'Last updated',
+            value: formatDistanceToNow(await fetchLastCommitDate('MrWillCom/Shrug'), {
+              addSuffix: true,
+            }),
+          },
+          {
+            key: 'Age',
+            value: formatDistanceToNow(await fetchFirstCommitDate('MrWillCom/Shrug')),
+          },
+        ]}
+        links={[
+          <a href="https://blog.mrwillcom.com/2026/05/27/shrug/" target="_blank">
+            Write-up
+          </a>,
+          <a href="https://github.com/MrWillCom/Shrug" target="_blank">
+            GitHub
+          </a>,
+        ]}
+        image={<Image src={shrugImage} alt="Shrug wordmark" width={964} height={532} />}
       />
       <ProjectCard
         title="linkdingX"
