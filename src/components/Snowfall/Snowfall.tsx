@@ -11,39 +11,29 @@ export default function Snowfall() {
   const { resolvedTheme } = useTheme()
   const prefersReducedMotion = useMediaQuery('(prefers-reduced-motion: reduce)', true)
   const highDynamicRange = useMediaQuery('(dynamic-range: high)', false)
-  const [hdrUnsupported, setHdrUnsupported] = useState(false)
   if (prefersReducedMotion) return null
 
   const mode =
     resolvedTheme === 'dark'
       ? 'dark'
-      : resolvedTheme === 'light' && highDynamicRange && !hdrUnsupported
+      : resolvedTheme === 'light' && highDynamicRange
         ? 'hdr'
         : 'paused'
-  return <SnowfallWorker mode={mode} setHdrUnsupported={setHdrUnsupported} />
+  return <SnowfallWorker mode={mode} />
 }
 
-function SnowfallWorker({
-  mode,
-  setHdrUnsupported,
-}: {
-  mode: SnowfallMode
-  setHdrUnsupported: (unsupported: boolean) => void
-}) {
+function SnowfallWorker({ mode }: { mode: SnowfallMode }) {
   const [worker, setWorker] = useState<Worker | null>(null)
+  const [running, setRunning] = useState(false)
   // A cold SDR light page needs no GPU. Once running, keep the simulation while paused.
   const enabled = mode !== 'paused' || worker !== null
 
   useEffect(() => {
-    if (!enabled) return
+    if (!enabled || !navigator.gpu) return
     const nextWorker = new Worker(new URL('./worker.ts', import.meta.url))
     const onMessage = (event: MessageEvent<WorkerRemoteMessage>) => {
       if (event.data.type === 'ready') setWorker(nextWorker)
-      if (event.data.type === 'hdr-unsupported') setHdrUnsupported(true)
-      if (event.data.type === 'unavailable') {
-        nextWorker.terminate()
-        setWorker(null)
-      }
+      else setRunning(event.data.running)
     }
     nextWorker.addEventListener('message', onMessage)
 
@@ -52,15 +42,23 @@ function SnowfallWorker({
       nextWorker.terminate()
       setWorker(null)
     }
-  }, [enabled, setHdrUnsupported])
+  }, [enabled])
 
   if (!worker) return null
 
-  return <SnowfallCanvas worker={worker} mode={mode} />
+  return <SnowfallCanvas worker={worker} mode={mode} running={running} />
 }
 
-function SnowfallCanvas({ worker, mode }: { worker: Worker; mode: SnowfallMode }) {
-  const paused = mode === 'paused'
+function SnowfallCanvas({
+  worker,
+  mode,
+  running,
+}: {
+  worker: Worker
+  mode: SnowfallMode
+  running: boolean
+}) {
+  const paused = mode === 'paused' || !running
   const ref = useRef<HTMLDivElement>(null)
   const groundRef = useRef<HTMLDivElement>(null)
 

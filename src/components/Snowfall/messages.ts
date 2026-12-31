@@ -1,9 +1,6 @@
 export type SnowfallMode = 'dark' | 'hdr' | 'paused'
 
-export type WorkerRemoteMessage =
-  | { type: 'ready' }
-  | { type: 'unavailable' }
-  | { type: 'hdr-unsupported' }
+export type WorkerRemoteMessage = { type: 'ready' } | { type: 'rendering'; running: boolean }
 
 export type WorkerMessage =
   | {
