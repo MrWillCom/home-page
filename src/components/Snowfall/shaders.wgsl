@@ -328,14 +328,14 @@ fn advect(p : ptr<function, Particle>, facet : ptr<function, Facet>, dt : f32, s
   p.position += drift * (dt * uniforms.pxPerCss);
 }
 
-fn simulate(id : u32, current : Particle, facet : ptr<function, Facet>) -> Particle {
+fn simulate(id : u32, facet : ptr<function, Facet>) {
   initRand(id, simulationCtx.randSeed);
 
   let timeDelta = simulationCtx.timeDelta / (10.0 * f32(simulationCtx.steps));
   let wind = sin(simulationCtx.time / 5000.0) * 0.0002;
   let fallScale = simulationCtx.fallScale;
 
-  var particle = current;
+  var particle = writableParticles[id];
   // A flake that leaves the bottom has landed. Record it once, then recycle.
   if (particle.spawned != 0 && particle.position.y > uniforms.viewportSize.y) {
     deposit(particle.position.x, particle.size.y);
@@ -394,13 +394,13 @@ fn simulate(id : u32, current : Particle, facet : ptr<function, Facet>) -> Parti
       }
     }
   }
-  return particle;
+  writableParticles[id] = particle;
 }
 
 @compute @workgroup_size(64)
 fn updateParticles(@builtin(global_invocation_id) id : vec3u) {
   var unused : Facet;
-  writableParticles[id.x] = simulate(id.x, writableParticles[id.x], &unused);
+  simulate(id.x, &unused);
 }
 
 @compute @workgroup_size(64)
@@ -410,7 +410,7 @@ fn updateGlints(@builtin(global_invocation_id) id : vec3u) {
     return;
   }
   var facet = facets[id.x];
-  writableParticles[id.x] = simulate(id.x, writableParticles[id.x], &facet);
+  simulate(id.x, &facet);
   facets[id.x] = facet;
 }
 
