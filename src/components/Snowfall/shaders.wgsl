@@ -1,5 +1,6 @@
 struct Uniforms {
   viewportSize : vec2f,
+  pxPerCss : f32,
   color : vec3f,
 }
 
@@ -9,10 +10,15 @@ struct Particle {
   velocity : vec2f,
   distance : f32,
   opacity : f32,
+  // Keep wind in CSS pixels/second, separate from the normal fall.
+  wind : vec3f,
   spawned : i32,
-  // Slip caused by the cursor's wake. Separate from velocity so a gust can die
-  // without undoing the fall.
-  wind : vec2f,
+  response : vec3f,
+  depth : f32,
+  variation : f32,
+  reduction : f32,
+  reserve : f32,
+  earned : f32,
 }
 
 struct SimulationContext {
@@ -21,6 +27,7 @@ struct SimulationContext {
   randSeed : f32,
   particlesToSpawn : atomic<i32>,
   fallScale : f32,
+  steps : u32,
 }
 
 @binding(0) @group(0) var<uniform> uniforms : Uniforms;
@@ -60,7 +67,8 @@ fn particleVertex(in : QuadVertexInput) -> QuadVertexOutput {
   }
 
   // Fall is in pixels per 10 ms, cursor wind in pixels per second.
-  let velocity = particle.velocity * 100.0 + particle.wind;
+  let drift = particle.wind.xy - vec2f(0.0, particle.reduction);
+  let velocity = particle.velocity * 100.0 + drift * uniforms.pxPerCss;
   let travel = velocity * EXPOSURE_SECONDS / particle.size;
   // Half the exposure path in radius units, softly limited in strong gusts.
   out.blur = travel * inverseSqrt(1.0 + dot(travel, travel) / (MAX_BLUR * MAX_BLUR));
@@ -112,54 +120,116 @@ fn rand() -> f32 {
   return f32(randState.state) / 4294967296.0;
 }
 
+struct Gust {
+  center : vec3f,
+  velocity : vec2f,
+}
+
+// AirWake packs one of these for each simulation step, in CSS pixels.
 struct Wake {
   discCenter : vec2f,
   discVelocity : vec2f,
-  discRadius : f32,
-  discAmount : f32,
-  pad : vec2f,
+  radius : f32,
+  vortexCount : f32,
+  gustCount : f32,
+  pad : f32,
+  vortices : array<vec4f, 40>,
+  gusts : array<Gust, 256>,
 }
 
 @binding(1) @group(0) var<storage, read_write> writableParticles : array<Particle>;
 @binding(2) @group(0) var<storage, read_write> simulationCtx : SimulationContext;
-@binding(3) @group(0) var<uniform> wake : Wake;
-@binding(4) @group(0) var<storage, read> vortices : array<vec4f, 40>;
+@binding(3) @group(0) var<storage, read> wakes : array<Wake>;
 
-// Air velocity in buffer pixels per second. The disc term is a doublet in
-// still air; each vortex is a Lamb-Oseen swirl, gamma in z and core radius in w.
-fn airAt(pos : vec2f) -> vec2f {
-  var air = vec2f(0.0);
-  let radius = wake.discRadius * wake.discAmount;
+const GUST_RADIUS = 116.0;
+const DEPTH_SCALE = 1.5 * GUST_RADIUS;
+
+// Fade only the far field, measured on screen before the depth offset.
+fn wakeFalloff(pos : vec2f, center : vec2f) -> f32 {
+  return 1.0 - smoothstep(200.0, 680.0, distance(pos, center));
+}
+
+fn airAt(pos : vec2f, depth : f32, stepIndex : u32) -> vec3f {
+  let wake = &wakes[stepIndex];
+  let tilt = 131.0 * depth;
+  let samplePos = pos + vec2f(tilt, -0.65 * tilt + 134.0 * sin(4.0 * depth));
+  let offset = samplePos - wake.discCenter;
   let speed = length(wake.discVelocity);
-  if (radius > 0.5 && speed > 1.0) {
-    let d = pos - wake.discCenter;
-    let r2 = max(dot(d, d), radius * radius);
-    let k = (radius * radius) / max(r2 * r2, 1.0);
-    let relative = -wake.discVelocity;
-    let p = d.x * d.x - d.y * d.y;
-    let q = -2.0 * d.x * d.y;
-    air.x -= k * (relative.x * p - relative.y * q);
-    air.y += k * (relative.x * q + relative.y * p);
+  var air = vec2f(0.0);
+  if (wake.radius > 0.25 && speed > 0.5) {
+    let radius2 = wake.radius * wake.radius;
+    let r2 = max(dot(offset, offset), radius2);
+    air = (2.0 * offset * dot(offset, wake.discVelocity) -
+      dot(offset, offset) * wake.discVelocity) * (radius2 / max(r2 * r2, 0.0625));
+    air *= wakeFalloff(pos, wake.discCenter);
   }
+  for (var i = 0u; i < u32(wake.vortexCount); i++) {
+    let vortex = wake.vortices[i];
+    let d = samplePos - vortex.xy;
+    let r2 = dot(d, d) + 0.25;
+    let swirl = vortex.z * (1.0 - exp(-r2 / (vortex.w * vortex.w))) / (6.28318530718 * r2);
+    air += wakeFalloff(pos, vortex.xy) * swirl * vec2f(-d.y, d.x);
+  }
+  // Only the near field is masked behind the pointer. Detached gusts
+  // and the flake's existing momentum keep their own direction.
+  if (speed > 0.5) {
+    let dir = wake.discVelocity / speed;
+    let drop = 1.0 - smoothstep(0.0, 8.0, dot(offset, dir));
+    air -= dir * dot(air, dir) * drop;
+  }
+  var result = vec3f(air * (2.7 * exp(-1.5 * depth * depth)), 0.0);
+  let location = vec3f(pos, depth * DEPTH_SCALE);
+  for (var i = 0u; i < u32(wake.gustCount); i++) {
+    let gust = wake.gusts[i];
+    let d = (location - gust.center) / GUST_RADIUS;
+    let r2 = dot(d, d);
+    if (r2 > 5.0) { continue; }
+    let flow = vec3f(gust.velocity, 0.0);
+    result += exp(-r2) * ((1.0 - r2) * flow + d * dot(d, flow));
+  }
+  return result;
+}
 
-  for (var i = 0u; i < 40u; i++) {
-    let vortex = vortices[i];
-    if (vortex.z == 0.0) { continue; }
-    let d = pos - vortex.xy;
-    let r2 = dot(d, d) + 1.0;
-    let core = max(vortex.w * vortex.w, 1.0);
-    let swirl = (vortex.z / (6.28318530718 * r2)) * (1.0 - exp(-r2 / core));
-    air.x -= swirl * d.y;
-    air.y += swirl * d.x;
-  }
-  return air;
+// Only actual upward travel earns a slower descent. Both the available
+// distance and the amount earned over this flake's lifetime are bounded.
+fn settle(p : ptr<function, Particle>, dt : f32, weight : f32) {
+  let falling = p.velocity.y * 100.0 / uniforms.pxPerCss + p.wind.y;
+  let rise = max(0.0, p.reduction - falling) * dt;
+  let earned = min(156.0 - p.earned, 2.25 * rise);
+  p.earned += earned;
+  p.reserve += earned;
+  let excess = max(0.0, falling - (44.0 + 46.0 * p.variation));
+  let demand = p.reserve * (1.0 - exp(-dt / (0.38 * weight))) / dt;
+  p.reduction = min(p.reserve / dt,
+    excess * demand * inverseSqrt(excess * excess + demand * demand + 1.0));
+  p.reserve = max(0.0, p.reserve - p.reduction * dt);
+}
+
+fn advect(p : ptr<function, Particle>, dt : f32, stepIndex : u32) {
+  let weight = 0.65 + 0.7 * p.variation;
+  let air = airAt(p.position / uniforms.pxPerCss, p.depth, stepIndex);
+  settle(p, dt, weight);
+
+  let delta = air - p.response;
+  let slip = length(delta);
+  let drag = 0.082 * slip;
+  let rate = (7.0 + drag / (1.0 + drag / 24.0)) / weight;
+  let take = 1.0 - exp(-dt * rate);
+  let acceleration = take * slip / (dt * 19000.0);
+  p.response += delta * (take * inverseSqrt(1.0 + acceleration * acceleration));
+
+  let previous = p.wind;
+  p.wind += (p.response - previous) * (1.0 - exp(-dt / 0.024));
+  p.depth += p.wind.z * dt / DEPTH_SCALE;
+  let drift = (previous.xy + p.wind.xy) * 0.5 - vec2f(0.0, p.reduction);
+  p.position += drift * (dt * uniforms.pxPerCss);
 }
 
 @compute @workgroup_size(64)
 fn updateParticles(@builtin(global_invocation_id) globalInvocationId : vec3u) {
   initRand(globalInvocationId.x, simulationCtx.randSeed);
 
-  let timeDelta = simulationCtx.timeDelta / 10.0;
+  let timeDelta = simulationCtx.timeDelta / (10.0 * f32(simulationCtx.steps));
   let wind = sin(simulationCtx.time / 5000.0) * 0.0002;
   let fallScale = simulationCtx.fallScale;
 
@@ -192,35 +262,29 @@ fn updateParticles(@builtin(global_invocation_id) globalInvocationId : vec3u) {
 
       particle.opacity = 1.0 - distance / 9.0;
       particle.spawned = 1;
-      particle.wind = vec2f(0.0);
+      let id = globalInvocationId.x;
+      particle.variation = f32(id * 2654435761u) / 4294967296.0;
+      particle.depth = f32((id ^ 932567u) * 2654435761u) / 2147483648.0 - 1.0;
+      particle.wind = vec3f(0.0);
+      particle.response = vec3f(0.0);
+      particle.reduction = 0.0;
+      particle.reserve = 0.0;
+      particle.earned = 0.0;
     }
   }
-  particle.velocity.x += wind * timeDelta;
-  particle.velocity.y += 0.03 * fallScale * timeDelta;
-  if (particle.spawned != 0) {
-    let dt = simulationCtx.timeDelta * 0.001;
-    var air = airAt(particle.position);
-    // Push only flakes in front of the cursor, along the wind. The same push
-    // behind the cursor drags them after it, which reads as suck.
-    let speed = length(wake.discVelocity);
-    if (speed > 1.0) {
-      let dir = wake.discVelocity / speed;
-      let ahead = dot(particle.position - wake.discCenter, dir);
-      let drop = 1.0 - smoothstep(0.0, 16.0, ahead);
-      air -= dir * dot(air, dir) * drop;
-      particle.wind -= dir * dot(particle.wind, dir) * drop;
+  if (particle.spawned != 0 && timeDelta > 0.0) {
+    for (var i = 0u; i < simulationCtx.steps; i++) {
+      particle.velocity.x += wind * timeDelta;
+      particle.velocity.y += 0.03 * fallScale * timeDelta;
+      advect(&particle, timeDelta * 0.01, i);
+      particle.position += particle.velocity * timeDelta;
+      if (particle.position.y > uniforms.viewportSize.y) {
+        deposit(particle.position.x, particle.size.y);
+        particle.spawned = 0;
+        break;
+      }
     }
-    let delta = air - particle.wind;
-    // Take the blast during the pass, or a fast cursor is gone before the flake moves.
-    // Letting go is the settle after the dryer has moved on.
-    let strengthening = dot(delta, delta) > dot(particle.wind, particle.wind);
-    let heft = particle.size.y * 0.03;
-    let tau = select(0.45 + heft, 0.02, strengthening);
-    let take = 1.0 - exp(-dt / tau);
-    particle.wind += delta * take;
-    particle.position += particle.wind * dt;
   }
-  particle.position += particle.velocity * timeDelta;
   writableParticles[globalInvocationId.x] = particle;
 }
 

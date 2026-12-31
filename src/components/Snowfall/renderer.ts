@@ -23,9 +23,8 @@ const GROUND_SAMPLES = (GROUND_COLUMNS - 1) * GROUND_SUBDIV + 1
 
 const SIZEOF_F32 = Float32Array.BYTES_PER_ELEMENT
 const SIZEOF_I32 = Uint32Array.BYTES_PER_ELEMENT
-// position, size, and velocity are vec2f (8). distance, opacity, and spawned
-// add 12, then wind is a vec2f aligned to 8, so the struct occupies 48 bytes.
-const PARTICLE_STRIDE = 48
+// Five 16-byte blocks, including the two vec3f wind states in Particle.
+const PARTICLE_STRIDE = 80
 // viewportSize is a vec2f. color is a vec3f, which aligns to 16, so it lives at byte 16.
 const UNIFORM_SIZE = 32
 const COLOR_OFFSET = 16
@@ -46,8 +45,8 @@ export class Renderer {
   private simulationContextBuffer: GPUBuffer
   private simulationContextLocalBuffer: ArrayBuffer
 
-  private wakeUniformBuffer: GPUBuffer
-  private wakeVortexBuffer: GPUBuffer
+  private scale = 1
+  private wakeBuffer: GPUBuffer
   private wake = new AirWake()
 
   private groundContext: GPUCanvasContext | null = null
@@ -160,13 +159,6 @@ export class Renderer {
           binding: 3,
           visibility: GPUShaderStage.COMPUTE,
           buffer: {
-            type: 'uniform',
-          },
-        },
-        {
-          binding: 4,
-          visibility: GPUShaderStage.COMPUTE,
-          buffer: {
             type: 'read-only-storage',
           },
         },
@@ -203,22 +195,16 @@ export class Renderer {
     })
 
     const simulationContextBuffer = device.createBuffer({
-      size: 4 * SIZEOF_F32 + SIZEOF_I32,
+      size: 4 * SIZEOF_F32 + 2 * SIZEOF_I32,
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
     })
     this.simulationContextBuffer = simulationContextBuffer
     this.simulationContextLocalBuffer = new ArrayBuffer(simulationContextBuffer.size)
 
-    const wakeUniformBuffer = device.createBuffer({
-      size: this.wake.discBuffer.byteLength,
-      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
-    })
-    const wakeVortexBuffer = device.createBuffer({
-      size: this.wake.vortexBuffer.byteLength,
+    this.wakeBuffer = device.createBuffer({
+      size: this.wake.buffer.byteLength,
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
     })
-    this.wakeUniformBuffer = wakeUniformBuffer
-    this.wakeVortexBuffer = wakeVortexBuffer
 
     const groundBuffer = device.createBuffer({
       size: (GROUND_COLUMNS + 1) * SIZEOF_I32,
@@ -350,13 +336,7 @@ export class Renderer {
         {
           binding: 3,
           resource: {
-            buffer: wakeUniformBuffer,
-          },
-        },
-        {
-          binding: 4,
-          resource: {
-            buffer: wakeVortexBuffer,
+            buffer: this.wakeBuffer,
           },
         },
         {
@@ -397,18 +377,18 @@ export class Renderer {
   }
 
   resize(scale?: number) {
-    if (scale !== undefined) this.wake.setScale(scale)
+    if (scale !== undefined && scale > 0) this.scale = scale
 
     const texture = this.context.getCurrentTexture()
     this.device.queue.writeBuffer(
       this.uniformBuffer,
       0,
-      new Float32Array([texture.width, texture.height]),
+      new Float32Array([texture.width, texture.height, this.scale]),
     )
   }
 
   setPointer(x: number, y: number, active: boolean) {
-    this.wake.setPointer(x, y, active)
+    this.wake.setPointer(x / this.scale, y / this.scale, active)
   }
 
   setColor(rgb: [number, number, number]) {
@@ -442,7 +422,8 @@ export class Renderer {
 
   private updateSimulationContext() {
     const now = performance.now()
-    const timeDelta = now - this.lastFrameTime
+    const { steps, duration } = this.wake.step((now - this.lastFrameTime) / 1000, now)
+    const timeDelta = duration * 1000
     this.lastFrameTime = now
     this.time += timeDelta
 
@@ -452,7 +433,8 @@ export class Renderer {
     bufferView.setFloat32(8, Math.random(), true)
     bufferView.setInt32(12, Math.random() * timeDelta * FALL_SCALE * SPAWN_DENSITY, true)
     bufferView.setFloat32(16, FALL_SCALE, true)
-    return timeDelta / 1000
+    bufferView.setUint32(20, steps, true)
+    return steps
   }
 
   private scheduleFrame() {
@@ -470,10 +452,14 @@ export class Renderer {
     const commandQueue = device.queue
     const commandEncoder = device.createCommandEncoder()
 
-    const dt = this.updateSimulationContext()
-    this.wake.step(dt, performance.now())
-    commandQueue.writeBuffer(this.wakeUniformBuffer, 0, this.wake.discBuffer)
-    commandQueue.writeBuffer(this.wakeVortexBuffer, 0, this.wake.vortexBuffer)
+    const steps = this.updateSimulationContext()
+    commandQueue.writeBuffer(
+      this.wakeBuffer,
+      0,
+      this.wake.buffer,
+      0,
+      this.wake.snapshotSize * steps,
+    )
     commandQueue.writeBuffer(this.simulationContextBuffer, 0, this.simulationContextLocalBuffer)
 
     const computePassEncoder = commandEncoder.beginComputePass()
