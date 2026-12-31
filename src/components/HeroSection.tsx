@@ -4,6 +4,7 @@ import { unstable_cache } from 'next/cache'
 import _ from 'lodash'
 import { getRandomGreeting } from '@/data/greetings'
 import Avatar from './Avatar'
+import HeroPresence from './HeroPresence'
 
 const getTimeBasedGreeting = unstable_cache(
   async () => {
@@ -29,6 +30,7 @@ export default async function HeroSection() {
       </div>
       <div className={styles.right}>
         <Avatar className={styles.avatar} />
+        <HeroPresence />
       </div>
     </section>
   )

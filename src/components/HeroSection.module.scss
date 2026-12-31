@@ -56,16 +56,18 @@
   }
 
   .right {
+    position: relative;
+    transform-origin: right bottom;
+    animation-name: entering;
+    animation-duration: 0.8s;
+    animation-fill-mode: both;
+
     .avatar {
       display: block;
       border-radius: 50%;
       corner-shape: initial;
       width: 80px;
       height: 80px;
-      transform-origin: right bottom;
-      animation-name: entering;
-      animation-duration: 0.8s;
-      animation-fill-mode: both;
     }
   }
 }
