@@ -36,7 +36,12 @@ struct QuadVertexOutput {
   @location(0) uv : vec2f,
   @location(1) distance : f32,
   @location(2) opacity : f32,
+  @location(3) blur : vec2f,
 }
+
+const EXPOSURE_SECONDS = 0.024;
+const MAX_BLUR = 1.8;
+const SHUTTER_SAMPLES = 7;
 
 @vertex
 fn particleVertex(in : QuadVertexInput) -> QuadVertexOutput {
@@ -48,15 +53,24 @@ fn particleVertex(in : QuadVertexInput) -> QuadVertexOutput {
   );
 
   let particle = &particles[in.particleIndex];
-  let particlePosNorm = particle.position / uniforms.viewportSize;
-  let particleSizeNorm = particle.size / uniforms.viewportSize;
-
-  let vertexPos = vertices[in.vertexIndex];
-  let pos = (particlePosNorm + particleSizeNorm * vertexPos) * 2.0 - 1.0;
-
   var out : QuadVertexOutput;
+  if (particle.spawned == 0) {
+    out.position = vec4f(2.0, 2.0, 0.0, 1.0);
+    return out;
+  }
+
+  // Fall is in pixels per 10 ms, cursor wind in pixels per second.
+  let velocity = particle.velocity * 100.0 + particle.wind;
+  let travel = velocity * EXPOSURE_SECONDS / particle.size;
+  // Half the exposure path in radius units, softly limited in strong gusts.
+  out.blur = travel * inverseSqrt(1.0 + dot(travel, travel) / (MAX_BLUR * MAX_BLUR));
+
+  // Expand the quad without stretching the flake itself.
+  let outermostSample = 1.0 - 1.0 / SHUTTER_SAMPLES;
+  let offset = vertices[in.vertexIndex] * (1.0 + abs(out.blur) * outermostSample);
+  let pos = (particle.position + particle.size * offset) / uniforms.viewportSize * 2.0 - 1.0;
   out.position = vec4f(pos.x, -pos.y, 0.0, 1.0);
-  out.uv = vertexPos * 2.0;
+  out.uv = offset * 2.0;
   out.distance = particle.distance;
   out.opacity = particle.opacity;
   return out;
@@ -69,8 +83,14 @@ fn particleFragment(in : QuadVertexOutput) -> @location(0) vec4f {
     discard;
   }
 
-  let dis = pow(distance(in.uv.xy, vec2f(0.0, 0.0)), in.distance);
-  let alpha = (1.0 - dis) * in.opacity;
+  // Average shutter samples so faster flakes don't gain brightness.
+  var coverage = 0.0;
+  for (var i = 0; i < SHUTTER_SAMPLES; i++) {
+    let t = (f32(i) + 0.5) * (2.0 / SHUTTER_SAMPLES) - 1.0;
+    let uv = in.uv + in.blur * t;
+    coverage += 1.0 - pow(min(length(uv), 1.0), in.distance);
+  }
+  let alpha = coverage * in.opacity / SHUTTER_SAMPLES;
   // Premultiplied, so the rgb channels carry the theme tint.
   return vec4f(uniforms.color * alpha, alpha);
 }
