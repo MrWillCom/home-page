@@ -5,22 +5,41 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useTheme } from 'next-themes'
 import { useMediaQuery } from '@reactuses/core'
-import type { WorkerMessage, WorkerRemoteMessage } from './messages'
-
-const LIGHT_COLOR: [number, number, number] = [0.45, 0.55, 0.68]
-const DARK_COLOR: [number, number, number] = [1, 1, 1]
+import type { SnowfallMode, WorkerMessage, WorkerRemoteMessage } from './messages'
 
 export default function Snowfall() {
   const { resolvedTheme } = useTheme()
   const prefersReducedMotion = useMediaQuery('(prefers-reduced-motion: reduce)', true)
+  const highDynamicRange = useMediaQuery('(dynamic-range: high)', false)
+  const [hdrUnsupported, setHdrUnsupported] = useState(false)
+  if (prefersReducedMotion) return null
+
+  const mode =
+    resolvedTheme === 'dark'
+      ? 'dark'
+      : resolvedTheme === 'light' && highDynamicRange && !hdrUnsupported
+        ? 'hdr'
+        : 'paused'
+  return <SnowfallWorker mode={mode} setHdrUnsupported={setHdrUnsupported} />
+}
+
+function SnowfallWorker({
+  mode,
+  setHdrUnsupported,
+}: {
+  mode: SnowfallMode
+  setHdrUnsupported: (unsupported: boolean) => void
+}) {
   const [worker, setWorker] = useState<Worker | null>(null)
+  // A cold SDR light page needs no GPU. Once running, keep the simulation while paused.
+  const enabled = mode !== 'paused' || worker !== null
 
   useEffect(() => {
-    if (prefersReducedMotion) return
-
+    if (!enabled) return
     const nextWorker = new Worker(new URL('./worker.ts', import.meta.url))
     const onMessage = (event: MessageEvent<WorkerRemoteMessage>) => {
       if (event.data.type === 'ready') setWorker(nextWorker)
+      if (event.data.type === 'hdr-unsupported') setHdrUnsupported(true)
       if (event.data.type === 'unavailable') {
         nextWorker.terminate()
         setWorker(null)
@@ -33,68 +52,40 @@ export default function Snowfall() {
       nextWorker.terminate()
       setWorker(null)
     }
-  }, [prefersReducedMotion])
+  }, [enabled, setHdrUnsupported])
 
   if (!worker) return null
 
-  const color = resolvedTheme === 'dark' ? DARK_COLOR : LIGHT_COLOR
-  const paused = resolvedTheme !== 'dark'
-
-  return <SnowfallCanvas worker={worker} color={color} paused={paused} />
+  return <SnowfallCanvas worker={worker} mode={mode} />
 }
 
-function SnowfallCanvas({
-  worker,
-  color,
-  paused,
-}: {
-  worker: Worker
-  color: [number, number, number]
-  paused: boolean
-}) {
+function SnowfallCanvas({ worker, mode }: { worker: Worker; mode: SnowfallMode }) {
+  const paused = mode === 'paused'
   const ref = useRef<HTMLDivElement>(null)
   const groundRef = useRef<HTMLDivElement>(null)
 
   useLayoutEffect(() => {
-    const container = ref.current
-    if (!container) return
-
-    return mountOffscreenCanvas(
-      container,
-      canvas => {
-        worker.postMessage({ type: 'attach', canvas } satisfies WorkerMessage, [canvas])
-      },
-      (width, height, scale) => {
-        worker.postMessage({ type: 'resize', width, height, scale } satisfies WorkerMessage)
-      },
-      () => {
-        worker.postMessage({ type: 'detach' } satisfies WorkerMessage)
-      },
+    if (!ref.current || !groundRef.current) return
+    const flakes = mountOffscreenCanvas(ref.current, (width, height, scale) => {
+      worker.postMessage({ type: 'resize', width, height, scale } satisfies WorkerMessage)
+    })
+    const ground = mountOffscreenCanvas(groundRef.current, (width, height, scale) => {
+      worker.postMessage({ type: 'resize-ground', width, height, scale } satisfies WorkerMessage)
+    })
+    worker.postMessage(
+      { type: 'attach', canvas: flakes.canvas, ground: ground.canvas } satisfies WorkerMessage,
+      [flakes.canvas, ground.canvas],
     )
+    return () => {
+      worker.postMessage({ type: 'detach' } satisfies WorkerMessage)
+      flakes.dispose()
+      ground.dispose()
+    }
   }, [worker])
 
   useLayoutEffect(() => {
-    const container = groundRef.current
-    if (!container) return
-
-    return mountOffscreenCanvas(
-      container,
-      canvas => {
-        worker.postMessage({ type: 'attach-ground', canvas } satisfies WorkerMessage, [canvas])
-      },
-      (width, height, scale) => {
-        worker.postMessage({ type: 'resize-ground', width, height, scale } satisfies WorkerMessage)
-      },
-    )
-  }, [worker])
-
-  useEffect(() => {
-    worker.postMessage({ type: 'color', rgb: color } satisfies WorkerMessage)
-  }, [worker, color])
-
-  useEffect(() => {
-    worker.postMessage({ type: 'paused', paused } satisfies WorkerMessage)
-  }, [worker, paused])
+    worker.postMessage({ type: 'mode', mode } satisfies WorkerMessage)
+  }, [worker, mode])
 
   useEffect(() => {
     if (paused) return
@@ -167,13 +158,10 @@ function SnowfallCanvas({
 
 function mountOffscreenCanvas(
   container: HTMLElement,
-  attach: (canvas: OffscreenCanvas) => void,
   resize: (width: number, height: number, scale: number) => void,
-  cleanup?: () => void,
 ) {
   const canvas = document.createElement('canvas')
   const offscreen = canvas.transferControlToOffscreen()
-  attach(offscreen)
   container.appendChild(canvas)
 
   const resizeObserver = new ResizeObserver(() => {
@@ -182,9 +170,11 @@ function mountOffscreenCanvas(
   })
   resizeObserver.observe(canvas)
 
-  return () => {
-    resizeObserver.disconnect()
-    canvas.remove()
-    cleanup?.()
+  return {
+    canvas: offscreen,
+    dispose() {
+      resizeObserver.disconnect()
+      canvas.remove()
+    },
   }
 }

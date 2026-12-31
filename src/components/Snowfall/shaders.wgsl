@@ -103,6 +103,82 @@ fn particleFragment(in : QuadVertexOutput) -> @location(0) vec4f {
   return vec4f(uniforms.color * alpha, alpha);
 }
 
+// A reflective particle still has the same physical size, motion and mass.
+struct Facet {
+  normal : vec3f,
+  spin : vec3f,
+  freeSpin : vec3f,
+}
+
+@binding(4) @group(0) var<storage, read_write> facets : array<Facet>;
+
+struct GlintOutput {
+  @builtin(position) position : vec4f,
+  @location(0) uv : vec2f,
+  @location(1) @interpolate(flat, either) blur : vec2f,
+  @location(2) @interpolate(flat, either) reflection : vec3f,
+  @location(3) @interpolate(flat, either) strength : f32,
+}
+
+// Halfway between the viewer and sunlight from above and to the left.
+// Both faces reflect. Outside this lobe a flake is invisible against the page.
+const HALF_VECTOR = vec3f(-0.36, -0.48, 0.80);
+const GLINT_CUTOFF = 0.76;
+// Full width at half maximum of the (1 - r²)⁴ core, in units of its radius.
+const GLINT_FWHM = 2.0 * sqrt(1.0 - sqrt(sqrt(0.5)));
+// A long streak would spread the reflection into a dim line instead of a point.
+const GLINT_EXPOSURE = 0.010;
+const GLINT_MAX_BLUR = 0.65;
+
+@vertex
+// Read the optional facet as instance data, keeping one vertex storage binding.
+fn glintVertex(in : QuadVertexInput, @location(0) n : vec3f, @location(1) spin : vec3f) -> GlintOutput {
+  let particle = &particles[in.particleIndex];
+  var out : GlintOutput;
+  out.position = vec4f(2.0, 2.0, 0.0, 1.0);
+  if (particle.spawned == 0) { return out; }
+
+  let sweep = cross(spin, n) * (0.5 * GLINT_EXPOSURE);
+  let alignment = dot(n, HALF_VECTOR);
+  let change = dot(sweep, HALF_VECTOR);
+  if (abs(alignment) + abs(change) <= GLINT_CUTOFF) { return out; }
+
+  // The highlight is a point, not the projected outline of the flake.
+  let width = mix(1.85, 3.15, smoothstep(5.0, 16.0, particle.size.x));
+  let radius = uniforms.pxPerCss * width / GLINT_FWHM;
+  let drift = particle.wind.xy - vec2f(0.0, particle.reduction);
+  let velocity = particle.velocity * 100.0 + drift * uniforms.pxPerCss;
+  let travel = velocity * (0.5 * GLINT_EXPOSURE / radius);
+  out.blur = travel * inverseSqrt(1.0 + dot(travel, travel) / (GLINT_MAX_BLUR * GLINT_MAX_BLUR));
+  let corner = vec2f(f32(in.vertexIndex & 1u), f32(in.vertexIndex >> 1u)) * 2.0 - 1.0;
+  out.uv = corner * (1.0 + abs(out.blur) * (1.0 - 1.0 / SHUTTER_SAMPLES));
+  let pos = (particle.position + radius * out.uv) / uniforms.viewportSize * 2.0 - 1.0;
+  out.position = vec4f(pos.x, -pos.y, 0.0, 1.0);
+  out.reflection = vec3f(alignment, change, dot(sweep, sweep));
+  out.strength = mix(0.7, 1.0, particle.opacity);
+  return out;
+}
+
+@fragment
+fn glintFragment(in : GlintOutput) -> @location(0) vec4f {
+  var coverage = 0.0;
+  for (var i = 0; i < SHUTTER_SAMPLES; i++) {
+    let t = (f32(i) + 0.5) * (2.0 / SHUTTER_SAMPLES) - 1.0;
+    // Evaluate the moving point and its orientation at the same instant.
+    // n and sweep are perpendicular, so |n + t * sweep|² = 1 + t² * |sweep|².
+    let r = in.reflection;
+    let facing = abs(r.x + t * r.y) * inverseSqrt(1.0 + t * t * r.z);
+    let alignment = clamp((facing - GLINT_CUTOFF) / (1.0 - GLINT_CUTOFF), 0.0, 1.0);
+    // Two parts smoothstep, one part cubic falloff.
+    let shine = alignment * alignment * (2.0 - alignment);
+    let uv = in.uv - t * in.blur;
+    let core = max(0.0, 1.0 - dot(uv, uv));
+    coverage += core * core * core * core * shine;
+  }
+  let alpha = coverage * in.strength / SHUTTER_SAMPLES;
+  return vec4f(uniforms.color * alpha, alpha);
+}
+
 struct Pcg32RandomState {
   state : u32,
 }
@@ -205,10 +281,37 @@ fn settle(p : ptr<function, Particle>, dt : f32, weight : f32) {
   p.reserve = max(0.0, p.reserve - p.reduction * dt);
 }
 
-fn advect(p : ptr<function, Particle>, dt : f32, stepIndex : u32) {
+override REFLECTIONS : bool = false;
+
+fn randomDirection() -> vec3f {
+  let z = rand() * 2.0 - 1.0;
+  let azimuth = rand() * 6.28318530718;
+  let radius = sqrt(max(0.0, 1.0 - z * z));
+  return vec3f(radius * cos(azimuth), radius * sin(azimuth), z);
+}
+
+fn tumble(f : ptr<function, Facet>, p : ptr<function, Particle>, air : vec3f, dt : f32) {
+  // Approximate an off-centre pressure force. Only the transverse component
+  // turns the facet. A gust can speed up, slow down or redirect its spin.
+  let fall = p.velocity * (100.0 / uniforms.pxPerCss) - vec2f(0.0, p.reduction);
+  let slip = air - p.wind - vec3f(fall, 0.0);
+  let force = slip * inverseSqrt(1.0 + dot(slip, slip) / (2200.0 * 2200.0));
+  let inertia = mix(0.65, 1.5, p.variation);
+  let torque = cross(f.normal, force) * (0.034 / inertia);
+  let damping = mix(1.6, 3.6, p.variation);
+  f.spin += (torque - damping * (f.spin - f.freeSpin)) * dt;
+  let n = f.normal;
+  let halfStep = f.spin * (0.5 * dt);
+  // Midpoint rotation keeps even a fast tumble on the unit sphere.
+  let mid = n + cross(halfStep, n);
+  f.normal = normalize(n + 2.0 * cross(halfStep, mid));
+}
+
+fn advect(p : ptr<function, Particle>, facet : ptr<function, Facet>, dt : f32, stepIndex : u32) {
   let weight = 0.65 + 0.7 * p.variation;
   let air = airAt(p.position / uniforms.pxPerCss, p.depth, stepIndex);
   settle(p, dt, weight);
+  if (REFLECTIONS) { tumble(facet, p, air, dt); }
 
   let delta = air - p.response;
   let slip = length(delta);
@@ -225,15 +328,14 @@ fn advect(p : ptr<function, Particle>, dt : f32, stepIndex : u32) {
   p.position += drift * (dt * uniforms.pxPerCss);
 }
 
-@compute @workgroup_size(64)
-fn updateParticles(@builtin(global_invocation_id) globalInvocationId : vec3u) {
-  initRand(globalInvocationId.x, simulationCtx.randSeed);
+fn simulate(id : u32, current : Particle, facet : ptr<function, Facet>) -> Particle {
+  initRand(id, simulationCtx.randSeed);
 
   let timeDelta = simulationCtx.timeDelta / (10.0 * f32(simulationCtx.steps));
   let wind = sin(simulationCtx.time / 5000.0) * 0.0002;
   let fallScale = simulationCtx.fallScale;
 
-  var particle = writableParticles[globalInvocationId.x];
+  var particle = current;
   // A flake that leaves the bottom has landed. Record it once, then recycle.
   if (particle.spawned != 0 && particle.position.y > uniforms.viewportSize.y) {
     deposit(particle.position.x, particle.size.y);
@@ -262,7 +364,6 @@ fn updateParticles(@builtin(global_invocation_id) globalInvocationId : vec3u) {
 
       particle.opacity = 1.0 - distance / 9.0;
       particle.spawned = 1;
-      let id = globalInvocationId.x;
       particle.variation = f32(id * 2654435761u) / 4294967296.0;
       particle.depth = f32((id ^ 932567u) * 2654435761u) / 2147483648.0 - 1.0;
       particle.wind = vec3f(0.0);
@@ -270,13 +371,21 @@ fn updateParticles(@builtin(global_invocation_id) globalInvocationId : vec3u) {
       particle.reduction = 0.0;
       particle.reserve = 0.0;
       particle.earned = 0.0;
+      if (REFLECTIONS) { *facet = Facet(); }
     }
+  }
+  // A fresh HDR buffer is zero-filled, including slots already falling in SDR.
+  if (REFLECTIONS && particle.spawned != 0 && all(facet.normal == vec3f(0.0))) {
+    facet.normal = randomDirection();
+    let axis = randomDirection();
+    facet.freeSpin = axis * mix(0.45, 4.2, rand());
+    facet.spin = facet.freeSpin;
   }
   if (particle.spawned != 0 && timeDelta > 0.0) {
     for (var i = 0u; i < simulationCtx.steps; i++) {
       particle.velocity.x += wind * timeDelta;
       particle.velocity.y += 0.03 * fallScale * timeDelta;
-      advect(&particle, timeDelta * 0.01, i);
+      advect(&particle, facet, timeDelta * 0.01, i);
       particle.position += particle.velocity * timeDelta;
       if (particle.position.y > uniforms.viewportSize.y) {
         deposit(particle.position.x, particle.size.y);
@@ -285,7 +394,24 @@ fn updateParticles(@builtin(global_invocation_id) globalInvocationId : vec3u) {
       }
     }
   }
-  writableParticles[globalInvocationId.x] = particle;
+  return particle;
+}
+
+@compute @workgroup_size(64)
+fn updateParticles(@builtin(global_invocation_id) id : vec3u) {
+  var unused : Facet;
+  writableParticles[id.x] = simulate(id.x, writableParticles[id.x], &unused);
+}
+
+@compute @workgroup_size(64)
+fn updateGlints(@builtin(global_invocation_id) id : vec3u) {
+  // Avoid loading and copying the extra rotation state for empty slots.
+  if (writableParticles[id.x].spawned == 0 && atomicLoad(&simulationCtx.particlesToSpawn) <= 0) {
+    return;
+  }
+  var facet = facets[id.x];
+  writableParticles[id.x] = simulate(id.x, writableParticles[id.x], &facet);
+  facets[id.x] = facet;
 }
 
 // One height per column across the full page width, plus the total at [240].

@@ -1,16 +1,22 @@
-export type WorkerRemoteMessage = { type: 'ready' } | { type: 'unavailable' }
+export type SnowfallMode = 'dark' | 'hdr' | 'paused'
+
+export type WorkerRemoteMessage =
+  | { type: 'ready' }
+  | { type: 'unavailable' }
+  | { type: 'hdr-unsupported' }
 
 export type WorkerMessage =
   | {
       type: 'attach'
       canvas: OffscreenCanvas
+      ground: OffscreenCanvas
     }
   | {
       type: 'detach'
     }
   | {
-      type: 'attach-ground'
-      canvas: OffscreenCanvas
+      type: 'mode'
+      mode: SnowfallMode
     }
   | {
       type: 'resize-ground'
@@ -29,12 +35,4 @@ export type WorkerMessage =
       x: number
       y: number
       active: boolean
-    }
-  | {
-      type: 'color'
-      rgb: [number, number, number]
-    }
-  | {
-      type: 'paused'
-      paused: boolean
     }
